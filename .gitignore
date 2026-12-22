@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.bak
+*.log
+*.uasset
+*.umap
+*.uproject
+*.zip
+*.nupkg
+*.pdb
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+.vs/
+.env
