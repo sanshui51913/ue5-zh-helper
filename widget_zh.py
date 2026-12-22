@@ -24,6 +24,18 @@ _long_text = {}
 _terms = {}
 _skip = set()
 _is_zh = True
+_special = {}
+_panel_stamps = {}
+_next_probe = 0.0
+_waiting = {}
+_TABS = {
+    "ReadMe": ("ReadMe", "Read Me"),
+    "Controls": ("Controls",),
+    "GameAnimationWidget": ("GameAnimationWidget", "Game Animation Widget"),
+    "EUW_MetaSoundPresetCreator_Foley": ("EUW Meta Sound Preset Creator Foley", "EUW MetaSound Preset Creator Foley"),
+}
+_FOLEY = ("Meta Sound Template", "MetaSound Template", "Active Selection", "Waves", "Waves Input Name")
+
 
 
 def _norm(text):
@@ -95,6 +107,9 @@ def translate(value):
 
 def records(data):
     """Read UE stable-key FText records only. Verify serialized lengths and namespace."""
+    # Legacy editor category text with no package namespace. Match only this exact label.
+    for m in re.finditer(rb"\0\0\0\0\x21\0\0\0([A-F0-9]{32})\0\x11\0\0\0Active Selection\0", data):
+        yield ("", m[1].decode("ascii")), "Active Selection"
     for m in _KEY.finditer(data):
         # The namespace is either [package] or 'namespace [package]'.
         end = m.start()
@@ -165,17 +180,78 @@ def _paths(u):
             package=str(asset.package_name)
             if package.startswith('/Game/') and '..' not in package:
                 result.add(root/(package[6:]+'.uasset'))
+                base = package.rsplit('/',1)[-1]
+                if base in _TABS or base == 'EUW_SimpleConsoleDropdown':
+                    _special[package+'.'+base] = base
     return sorted(result,reverse=True)
+
+
+def _caption(source, duplicates):
+    target = translate(source) if _is_zh else source
+    if target != source and target in duplicates:
+        return target+' ('+source+')'
+    return target
+
+
+def _sync_caption(u, box, duplicates):
+    # Only called for default combos for which this module installed the row renderer.
+    display = getattr(u, 'ZhWidgetDisplayLibrary', None)
+    if display is None:
+        return
+    source = box.get_selected_option()
+    target = _caption(source, duplicates)
+    if not source or source == target:
+        return
+    if box.is_open():
+        _waiting[box.get_path_name()] = (str(box), source, duplicates)
+    else:
+        display.translate_selection(box, source, target)
+
+
+def _opened(u):
+    """Probe only the small set of known tabs, not every UObject on every frame."""
+    subsystem = u.get_editor_subsystem(u.EditorUtilitySubsystem)
+    changed = False
+    for path in _special:
+        bp = u.find_object(None, path)
+        widget = (subsystem.find_utility_widget_from_blueprint(bp)
+                  if isinstance(bp, u.EditorUtilityWidgetBlueprint) else None)
+        stamp = str(widget) if widget else None
+        if _panel_stamps.get(path) != stamp:
+            _panel_stamps[path] = stamp
+            changed = True
+    return changed
+
+
+def _tabs(u):
+    display = getattr(u, 'ZhWidgetDisplayLibrary', None)
+    if display is None:
+        return
+    subsystem = u.get_editor_subsystem(u.EditorUtilitySubsystem)
+    for path, name in _special.items():
+        if name not in _TABS:
+            continue
+        bp = u.find_object(None, path)
+        if not isinstance(bp, u.EditorUtilityWidgetBlueprint):
+            continue
+        widget = subsystem.find_utility_widget_from_blueprint(bp)
+        if not widget:
+            continue
+        tab_id = subsystem.get_tab_id_from_blueprint(bp)
+        for caption in _TABS[name]:
+            translated = translate(caption)
+            if translated != caption and display.translate_tab(tab_id, caption, translated) == translated:
+                break
+        if name == "EUW_MetaSoundPresetCreator_Foley":
+            display.translate_foley(widget, {label:translate(label) for label in _FOLEY})
 
 
 def _row_factory(u,font,duplicates):
     def generate(source):
         try:
-            target=translate(source) if _is_zh else source
+            target=_caption(source, duplicates)
             if source==target:
                 return None  # UComboBoxString falls back to its native renderer.
-            if target in duplicates:
-                target += ' ('+source+')'
             row=u.TextBlock()
             row.set_text(u.Text(target))
             row.set_font(font)
@@ -200,6 +276,7 @@ def _attach(u,box):
     duplicates={t for t,n in Counter(pairs.values()).items() if n>1}
     event.bind_callable(_row_factory(u,box.font.copy(),duplicates))
     box.refresh_options()
+    _sync_caption(u,box,duplicates)
     if len(lines)<=24 and not box.tool_tip_widget and not str(box.tool_tip_text):
         box.set_tool_tip_text(u.Text('\n'.join(lines)))
     return True
@@ -207,6 +284,8 @@ def _attach(u,box):
 
 def _boxes(u):
     count=0
+    pending = dict(_waiting)
+    _waiting.clear()
     for b in u.ObjectIterator(u.ComboBoxString):
         path=b.get_path_name()
         if '.WidgetTree_' not in path or 'Default__' in path or 'REINST_' in path:
@@ -229,6 +308,9 @@ def _boxes(u):
         if not owner:
             continue
         try:
+            saved = pending.get(path)
+            if saved and saved[0] == str(b) and saved[1] == b.get_selected_option():
+                _sync_caption(u,b,saved[2])
             if _attach(u,b):
                 count+=1
         except Exception as e:
@@ -243,11 +325,19 @@ def _warn(u,kind,error):
 
 
 def _tick(delta):
-    global _next,_pending,_is_zh,_recheck
+    global _next,_pending,_is_zh,_recheck,_next_probe
     now=time.monotonic()
-    if now<_next:
+    if now<_next and (now<_next_probe or not _is_zh or not _special):
         return
     import unreal as u
+    if now<_next:
+        _next_probe=now+0.08
+        try:
+            if not _opened(u):
+                return
+        except Exception as e:
+            _warn(u,'面板检测失败',e)
+            return
     _next=now+1.5
     _is_zh=u.InternationalizationLibrary.get_current_language() in ZH
     if not _is_zh:
@@ -280,6 +370,10 @@ def _tick(delta):
             _next=0
             return
     try:
+        _tabs(u)
+    except Exception as e:
+        _warn(u,'选项卡翻译失败',e)
+    try:
         n=_boxes(u)
         if n:
             u.log('[UE5中文助手] 已接入 %d 个默认下拉框'%n)
@@ -292,9 +386,11 @@ def install():
     import unreal as u
     load_terms()
     _scanned.clear()
+    _special.clear()
+    _panel_stamps.clear()
     _pending=None
     _next=0
     if _handle is None:
-        _handle=u.register_slate_post_tick_callback(_tick)
+        _handle=u.register_slate_pre_tick_callback(_tick)
     _tick(0)
     u.log('[UE5中文助手] 通用控件汉化已启动')

@@ -1,0 +1,13 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "1.0",
+  "FriendlyName": "ZH Widget Display",
+  "Description": "Editor-only display adapter for the UE5 Chinese helper.",
+  "Category": "Editor",
+  "EnabledByDefault": true,
+  "CanContainContent": false,
+  "Modules": [
+    { "Name": "ZhWidgetDisplay", "Type": "Editor", "LoadingPhase": "Default" }
+  ]
+}
